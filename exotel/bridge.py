@@ -939,12 +939,41 @@ init_config()
 active_bridges: dict = {}
 
 
-def _handle_exotel_stream(ws, agent_id_override: Optional[str] = None):
+def _resolve_elevenlabs_agent_id(
+    agent_id_from_url: Optional[str],
+    custom_parameters: Optional[dict],
+) -> tuple[str, str]:
+    """Pick ElevenLabs agent id.
+
+    Order:
+    1. ``?agent_id`` / ``?agentId`` on the WebSocket URL (highest priority)
+    2. ``ELEVENLABS_AGENT_ID`` from server environment (``config``)
+    3. Exotel Stream ``custom_parameters`` (when URL has no agent and env unset)
+    4. ``DEFAULT_URL_AGENT_ID_FALLBACK`` (code default)
+
+    Returns:
+        (agent_id, source) where source is ``url`` | ``env`` | ``custom`` | ``default``.
+    """
+    if agent_id_from_url and str(agent_id_from_url).strip():
+        return str(agent_id_from_url).strip(), "url"
+    if config and getattr(config, "elevenlabs_agent_id", None):
+        cid = config.elevenlabs_agent_id
+        if isinstance(cid, str) and cid.strip():
+            return cid.strip(), "env"
+    cp = custom_parameters or {}
+    for key in ("agent_id", "agentId", "AgentId"):
+        v = cp.get(key)
+        if isinstance(v, str) and v.strip():
+            return v.strip(), "custom"
+    return DEFAULT_URL_AGENT_ID_FALLBACK, "default"
+
+
+def _handle_exotel_stream(ws, agent_id_from_url: Optional[str] = None):
     exotel_logger.info("=" * 60)
     exotel_logger.info("New WebSocket connection accepted")
     exotel_logger.info("=" * 60)
-    if agent_id_override:
-        exotel_logger.info(f"Using agent override from URL: {agent_id_override}")
+    if agent_id_from_url:
+        exotel_logger.info(f"agent_id from WebSocket URL query: {agent_id_from_url}")
 
     bridge: Optional[ConversationBridge] = None
     stream_sid: Optional[str] = None
@@ -1037,7 +1066,17 @@ def _handle_exotel_stream(ws, agent_id_override: Optional[str] = None):
                     f"    Full start data: {json.dumps(start_data, indent=2)}"
                 )
 
-                bridge = ConversationBridge(config, agent_id_override=agent_id_override)
+                resolved_agent, agent_source = _resolve_elevenlabs_agent_id(
+                    agent_id_from_url, metadata.custom_parameters
+                )
+                exotel_logger.info(
+                    f"    Resolved ElevenLabs agent_id: {resolved_agent} "
+                    f"(source: {agent_source})"
+                )
+
+                bridge = ConversationBridge(
+                    config, agent_id_override=resolved_agent
+                )
                 bridge.start(ws, metadata)
                 active_bridges[stream_sid] = bridge
 
@@ -1122,18 +1161,14 @@ def _handle_exotel_stream(ws, agent_id_override: Optional[str] = None):
 # Register WebSocket routes
 @sock.route("/v1/convai/conversation/exotel")
 def handle_exotel_stream(ws):
-    agent_id_override = (
-        request.args.get("agent_id") or request.args.get("agentId") or ""
-    ).strip() or DEFAULT_URL_AGENT_ID_FALLBACK
-    return _handle_exotel_stream(ws, agent_id_override=agent_id_override)
+    q = (request.args.get("agent_id") or request.args.get("agentId") or "").strip()
+    return _handle_exotel_stream(ws, agent_id_from_url=q if q else None)
 
 
 @sock.route("/media")
 def handle_exotel_stream_legacy(ws):
-    agent_id_override = (
-        request.args.get("agent_id") or request.args.get("agentId") or ""
-    ).strip() or DEFAULT_URL_AGENT_ID_FALLBACK
-    return _handle_exotel_stream(ws, agent_id_override=agent_id_override)
+    q = (request.args.get("agent_id") or request.args.get("agentId") or "").strip()
+    return _handle_exotel_stream(ws, agent_id_from_url=q if q else None)
 
 
 @app.route("/health")

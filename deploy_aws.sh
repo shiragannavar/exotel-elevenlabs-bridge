@@ -9,6 +9,7 @@ set -e
 # Configuration
 SERVICE_NAME="exotel-bridge"
 AWS_REGION="${AWS_REGION:-ap-south-1}"
+# Optional: export AWS_PROFILE=my-named-profile (AWS CLI uses this automatically)
 ECR_REPO_NAME="exotel-bridge-repo"
 CLUSTER_NAME="exotel-bridge-cluster"
 CONTAINER_PORT=10002
@@ -49,6 +50,9 @@ if [ -z "$ACCOUNT_ID" ]; then
     exit 1
 fi
 
+if [ -n "${AWS_PROFILE:-}" ]; then
+    echo "AWS profile: $AWS_PROFILE"
+fi
 echo "Deploying to AWS account $ACCOUNT_ID in $AWS_REGION..."
 
 # ---------- 1. ECR: Create repo, build & push image ----------

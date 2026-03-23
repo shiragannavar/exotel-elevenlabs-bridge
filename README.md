@@ -206,16 +206,20 @@ in `ap-south-1` (Mumbai). ALB natively supports WebSocket upgrades.
 **Prerequisites:** AWS CLI configured with SSO or access keys.
 
 ```bash
-# Configure AWS SSO (one-time)
-aws sso login --profile eleven-playground
+# Named profile (SSO or ~/.aws/credentials). Omit to use default credentials.
+export AWS_PROFILE="${AWS_PROFILE:-default}"
+
+# If this profile uses SSO, log in once per session:
+# aws sso login --profile "$AWS_PROFILE"
 
 export ELEVENLABS_AGENT_ID="your_agent_id"
 export ELEVENLABS_API_KEY="your_api_key"
 export ELEVENLABS_REGION="india"        # default | us | eu | india
-export AWS_PROFILE="eleven-playground"  # or your AWS profile name
 
 ./deploy_aws.sh
 ```
+
+The AWS CLI reads `AWS_PROFILE` automatically; you do not need `--profile` on each command when it is exported.
 
 The script outputs the ALB DNS name. Your Exotel applet WebSocket URL will be:
 ```
@@ -231,11 +235,11 @@ For production, Exotel requires `wss://`. This needs an SSL certificate on the A
 If you own a domain (e.g. `bridge.yourcompany.com`):
 
 ```bash
-AWS_PROFILE=eleven-playground
+export AWS_PROFILE="${AWS_PROFILE:-default}"
 REGION=ap-south-1
 
 # 1. Request a certificate (you'll need to validate via DNS or email)
-CERT_ARN=$(aws acm request-certificate --region $REGION --profile $AWS_PROFILE \
+CERT_ARN=$(aws acm request-certificate --region $REGION \
     --domain-name bridge.yourcompany.com \
     --validation-method DNS \
     --query CertificateArn --output text)
@@ -243,22 +247,22 @@ echo "Certificate ARN: $CERT_ARN"
 echo "Complete DNS validation in the ACM console before proceeding."
 
 # 2. After validation, get the ALB ARN
-ALB_ARN=$(aws elbv2 describe-load-balancers --region $REGION --profile $AWS_PROFILE \
+ALB_ARN=$(aws elbv2 describe-load-balancers --region $REGION \
     --names exotel-bridge-alb --query "LoadBalancers[0].LoadBalancerArn" --output text)
 
 # 3. Get the target group ARN
-TG_ARN=$(aws elbv2 describe-target-groups --region $REGION --profile $AWS_PROFILE \
+TG_ARN=$(aws elbv2 describe-target-groups --region $REGION \
     --names exotel-bridge-tg --query "TargetGroups[0].TargetGroupArn" --output text)
 
 # 4. Add HTTPS listener
-aws elbv2 create-listener --region $REGION --profile $AWS_PROFILE \
+aws elbv2 create-listener --region $REGION \
     --load-balancer-arn "$ALB_ARN" \
     --protocol HTTPS --port 443 \
     --certificates CertificateArn="$CERT_ARN" \
     --default-actions Type=forward,TargetGroupArn="$TG_ARN"
 
 # 5. Point your DNS (CNAME) to the ALB DNS name
-ALB_DNS=$(aws elbv2 describe-load-balancers --region $REGION --profile $AWS_PROFILE \
+ALB_DNS=$(aws elbv2 describe-load-balancers --region $REGION \
     --names exotel-bridge-alb --query "LoadBalancers[0].DNSName" --output text)
 echo "Add a CNAME record: bridge.yourcompany.com -> $ALB_DNS"
 ```
@@ -280,7 +284,7 @@ openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
     -subj "/CN=exotel-bridge"
 
 # Import into ACM
-CERT_ARN=$(aws acm import-certificate --region $REGION --profile $AWS_PROFILE \
+CERT_ARN=$(aws acm import-certificate --region $REGION \
     --certificate fileb:///tmp/bridge-cert.pem \
     --private-key fileb:///tmp/bridge-key.pem \
     --query CertificateArn --output text)
@@ -290,23 +294,49 @@ CERT_ARN=$(aws acm import-certificate --region $REGION --profile $AWS_PROFILE \
 
 **Useful commands:**
 ```bash
+export AWS_PROFILE="${AWS_PROFILE:-default}"
+
 # View logs
-aws logs tail /ecs/exotel-bridge --region ap-south-1 --follow --profile eleven-playground
+aws logs tail /ecs/exotel-bridge --region ap-south-1 --follow
 
 # Check service status
 aws ecs describe-services --cluster exotel-bridge-cluster --services exotel-bridge \
-  --region ap-south-1 --profile eleven-playground \
+  --region ap-south-1 \
   --query 'services[0].{status:status,running:runningCount,desired:desiredCount}'
 
 # Force redeploy after code changes (rebuild image first)
 docker buildx build --platform linux/amd64 -t exotel-bridge-repo .
 docker tag exotel-bridge-repo:latest <ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com/exotel-bridge-repo:latest
-aws ecr get-login-password --region ap-south-1 --profile eleven-playground | docker login --username AWS --password-stdin <ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com
+aws ecr get-login-password --region ap-south-1 | docker login --username AWS --password-stdin <ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com
 docker push <ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com/exotel-bridge-repo:latest
-aws ecs update-service --cluster exotel-bridge-cluster --service exotel-bridge --force-new-deployment --region ap-south-1 --profile eleven-playground
+aws ecs update-service --cluster exotel-bridge-cluster --service exotel-bridge --force-new-deployment --region ap-south-1
 ```
 
 > **Note:** Build with `--platform linux/amd64` on Apple Silicon Macs. Fargate requires x86_64 images.
+
+### AWS (EC2 + DuckDNS + Let’s Encrypt)
+
+DuckDNS only publishes an **A record to an IP**. An Application Load Balancer has a DNS name, not a single stable IP, so for `*.duckdns.org` the practical approach is **EC2 with an Elastic IP**, **nginx** as TLS terminator, and **Let’s Encrypt** (`certbot`). The script allocates the instance, EIP, updates DuckDNS, installs nginx with WebSocket upgrade headers, and binds the bridge to `127.0.0.1:10002` behind HTTPS.
+
+**Prerequisites:** AWS CLI configured; an EC2 key pair in the target region; a DuckDNS subdomain and token from [duckdns.org](https://www.duckdns.org).
+
+```bash
+export ELEVENLABS_AGENT_ID="your_agent_id"
+export ELEVENLABS_API_KEY="your_api_key"           # optional but recommended
+export ELEVENLABS_REGION="india"
+export DUCKDNS_DOMAIN="mybridge.duckdns.org"
+export DUCKDNS_TOKEN="your_duckdns_token"
+export CERTBOT_EMAIL="you@example.com"
+export EC2_KEY_NAME="your-keypair-name"            # PEM in ~/.ssh/<name>.pem or set SSH_KEY_PATH
+
+./deploy_aws_ec2_duckdns.sh
+```
+
+After deployment, the Exotel applet uses:
+
+```
+wss://<your-subdomain>.duckdns.org/v1/convai/conversation/exotel?agent_id=<your_agent_id>
+```
 
 ### GCP Cloud Run
 
