@@ -19,6 +19,8 @@
 #   export AWS_REGION="${AWS_REGION:-ap-south-1}"
 #   export ELEVENLABS_API_KEY="..."
 #   export ELEVENLABS_REGION="india"
+#   # Non-interactive (skip background-audio prompts; use env defaults below):
+#   # export DEPLOY_NONINTERACTIVE=1
 #   ./deploy_aws_ec2_duckdns.sh
 #
 # Optional: put DUCKDNS_DOMAIN, DUCKDNS_TOKEN, CERTBOT_EMAIL, EC2_KEY_NAME in repo .env
@@ -43,8 +45,6 @@ INSTANCE_TYPE="${INSTANCE_TYPE:-t3.small}"
 INSTANCE_NAME="${INSTANCE_NAME:-exotel-bridge-duckdns}"
 SG_NAME="${INSTANCE_NAME}-sg"
 ELEVENLABS_REGION="${ELEVENLABS_REGION:-india}"
-BG_SOUND_FILE="${BG_SOUND_FILE:-exotel/assets/office-ambience-loud.wav}"
-BG_SOUND_VOLUME="${BG_SOUND_VOLUME:-0.5}"
 
 BRIDGE_PORT="${BRIDGE_PORT:-10002}"
 
@@ -67,6 +67,37 @@ fi
 if [ -z "${EC2_KEY_NAME:-}" ]; then
     echo "Error: EC2_KEY_NAME is not set (name of an EC2 key pair in $AWS_REGION)."
     exit 1
+fi
+
+# Background audio: interactive prompt on a TTY unless DEPLOY_NONINTERACTIVE is set.
+# Otherwise keep BG_SOUND_* from the environment / .env, or apply defaults below.
+BG_PROMPT_ANSWERED=""
+if [ -z "${DEPLOY_NONINTERACTIVE:-}" ] && [ -t 0 ]; then
+    echo ""
+    echo "Background audio (optional WAV mixed into the call — see BG_SOUND_FILE in README)."
+    read -r -p "Enable background audio? [y/N]: " _bg_enable
+    case "${_bg_enable:-}" in
+        y|Y|yes|YES)
+            echo "Choose volume: 1) 0.1   2) 0.2   3) 0.3"
+            read -r -p "Enter 1, 2, or 3 [default: 2]: " _bg_choice
+            case "${_bg_choice:-2}" in
+                1) BG_SOUND_VOLUME=0.1 ;;
+                3) BG_SOUND_VOLUME=0.3 ;;
+                2|*) BG_SOUND_VOLUME=0.2 ;;
+            esac
+            BG_SOUND_FILE="${BG_SOUND_FILE:-exotel/assets/office-ambience-loud.wav}"
+            ;;
+        *)
+            BG_SOUND_FILE=""
+            BG_SOUND_VOLUME="0.3"
+            ;;
+    esac
+    BG_PROMPT_ANSWERED=1
+fi
+
+if [ -z "${BG_PROMPT_ANSWERED:-}" ]; then
+    BG_SOUND_FILE="${BG_SOUND_FILE:-exotel/assets/office-ambience-loud.wav}"
+    BG_SOUND_VOLUME="${BG_SOUND_VOLUME:-0.2}"
 fi
 
 case "$DUCKDNS_DOMAIN" in
@@ -92,6 +123,11 @@ echo "  Region:       $AWS_REGION"
 echo "  Instance:     $INSTANCE_NAME ($INSTANCE_TYPE)"
 echo "  DuckDNS:      $DUCKDNS_DOMAIN"
 echo "  EL Region:    $ELEVENLABS_REGION"
+if [ -n "${BG_SOUND_FILE:-}" ]; then
+    echo "  BG sound:     $BG_SOUND_FILE (volume=$BG_SOUND_VOLUME)"
+else
+    echo "  BG sound:     (disabled)"
+fi
 echo "=============================================="
 
 # ---------- VPC / subnet ----------

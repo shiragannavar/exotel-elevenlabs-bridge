@@ -332,6 +332,8 @@ export EC2_KEY_NAME="your-keypair-name"            # PEM in ~/.ssh/<name>.pem or
 ./deploy_aws_ec2_duckdns.sh
 ```
 
+On an interactive terminal the script asks whether to enable background audio; if yes, you choose volume **0.1**, **0.2**, or **0.3**. Set `DEPLOY_NONINTERACTIVE=1` to skip prompts and use `BG_SOUND_FILE` / `BG_SOUND_VOLUME` from the environment (defaults: bundled WAV and volume `0.5`).
+
 After deployment, the Exotel applet uses:
 
 ```
